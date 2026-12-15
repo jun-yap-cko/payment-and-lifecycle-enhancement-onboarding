@@ -1,13 +1,14 @@
 name: Deploy to GitHub Pages
 
 on:
-  # Automatic: every merge (or direct push) to main.
+  # Automatic: every merge (or direct push) to main. Cuts a new release tag.
   push:
     branches: [main]
     paths:
       - "site/**"
       - ".github/workflows/deploy-pages.yml"
   # Manual: Actions -> Deploy to GitHub Pages -> Run workflow, then pick any branch.
+  # Only main gets a release tag; other branches deploy as a preview.
   workflow_dispatch:
 
 permissions:
@@ -16,6 +17,7 @@ permissions:
   id-token: write
 
 # One deployment at a time; a newer run waits rather than cancelling one in flight.
+# This also stops two runs from picking the same next version.
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -24,12 +26,61 @@ jobs:
   build:
     name: Package site
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
     steps:
       - name: Check out ${{ github.ref_name }}
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history and tags, to find the latest release
 
       - name: Check the page exists
         run: test -s site/index.html
+
+      - name: Work out the version
+        id: version
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            # Preview deploy from a branch: no tag, label it with branch and commit.
+            echo "version=${GITHUB_REF_NAME}@${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Re-run of a commit that is already released: keep its version.
+          existing=$(git tag --points-at HEAD --list 'v*' --sort=-v:refname | head -n1)
+          if [ -n "$existing" ]; then
+            echo "version=$existing" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+          if [ -z "$last" ]; then
+            next=v1.0.0
+          else
+            IFS=. read -r major minor patch <<< "${last#v}"
+            msg=$(git log -1 --format=%B)
+            if grep -qi '\[major\]' <<< "$msg"; then
+              next="v$((major + 1)).0.0"
+            elif grep -qi '\[minor\]' <<< "$msg"; then
+              next="v${major}.$((minor + 1)).0"
+            else
+              next="v${major}.${minor}.$((patch + 1))"
+            fi
+          fi
+          echo "Last release: ${last:-none}, next: $next"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp ${{ steps.version.outputs.version }} into the page
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          sed -i "s|<span id=\"appver\">dev</span>|<span id=\"appver\">${VERSION}</span>|" site/index.html
+          grep -qF "<span id=\"appver\">${VERSION}</span>" site/index.html \
+            || { echo "::error::Version placeholder <span id=\"appver\">dev</span> not found in site/index.html"; exit 1; }
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
@@ -54,7 +105,27 @@ jobs:
       - name: Summary
         run: |
           {
-            echo "### Deployed \`${{ github.ref_name }}\` @ \`${GITHUB_SHA::7}\`"
+            echo "### Deployed \`${{ needs.build.outputs.version }}\` from \`${{ github.ref_name }}\` @ \`${GITHUB_SHA::7}\`"
             echo ""
             echo "Live at ${{ steps.deployment.outputs.page_url }}"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Tag release
+    # Only after a successful deploy from main, so a failed deploy never gets a tag.
+    needs: [build, deploy]
+    if: needs.build.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create tag and GitHub release ${{ needs.build.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$VERSION" \
+            --generate-notes

@@ -46,7 +46,7 @@ An interactive, single-page architecture map for new joiners and show-and-tells.
 │   └── index.html                 # the whole page: HTML, CSS and JS in one file
 ├── docs/assets/                   # README branding: banner and logo lockups
 └── .github/workflows/
-    └── deploy-pages.yml           # builds and deploys site/ to GitHub Pages
+    └── deploy-pages.yml           # builds, deploys site/ to GitHub Pages, tags the release
 ```
 
 ## Editing the page
@@ -62,6 +62,23 @@ An interactive, single-page architecture map for new joiners and show-and-tells.
 |---|---|
 | **Merge or push to `main`** | The workflow runs automatically and publishes `site/` to GitHub Pages. |
 | **Manual run, any branch** | **Actions → Deploy to GitHub Pages → Run workflow**, pick the branch, run. |
+
+## Releases
+
+Every deploy from `main` is a release. After the page is live, the workflow tags the commit and creates a GitHub release with generated notes. The version is also stamped into the page footer.
+
+| Commit message on `main` contains | Next version (from `v1.4.2`) |
+|---|---|
+| nothing special | `v1.4.3` (patch) |
+| `[minor]` | `v1.5.0` |
+| `[major]` | `v2.0.0` |
+
+For a squash merge, put the marker in the PR title. The first release is `v1.0.0`.
+
+- **Source:** the footer in `site/index.html` holds `<span id="appver">dev</span>`. Leave it as `dev`, because the workflow replaces it at build time. If the placeholder is missing, the build fails.
+- **Branch previews:** a manual run from another branch shows `branch@sha` and creates no tag.
+- **Re-runs:** re-running a commit that is already tagged keeps its version.
+- **Failed deploys:** a failed deploy creates no tag.
 
 > [!IMPORTANT]
 > GitHub Pages hosts one site per repository. A manual deploy from a feature branch replaces the live page until the next deploy from `main`.
